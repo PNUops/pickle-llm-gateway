@@ -56,15 +56,15 @@ const vendorCatalogMaxBytes = 16 << 20
 // rerank models the passthrough routes serve.
 const vendorCatalogQuery = "/models?output_modalities=all"
 
-// vendorModel is the part of one catalog entry the list shows: the standard
-// fields of the two list shapes and the context length. Price, modalities and
-// supported parameters are the vendor's own extensions and are not carried.
+// vendorModel holds the vendor data used for model listing and Chat cost
+// observation. Pricing and modalities stay internal.
 type vendorModel struct {
 	ID            string
 	Name          string
 	Created       int64
 	ContextLength int
 	MaxOutput     int
+	chatPricing   *vendorChatPricing
 	// Outputs are the catalog's output modalities, lower-cased. They decide
 	// which grant a key needs to see the model; see listableFor.
 	Outputs []string
@@ -242,8 +242,9 @@ func (s *Server) fetchVendorCatalog(ctx context.Context, baseURL string) ([]vend
 			Name string `json:"name"`
 			// Numbers are read as floats so that one entry written as 1.28e5
 			// does not fail the whole read and freeze the copy.
-			Created       float64 `json:"created"`
-			ContextLength float64 `json:"context_length"`
+			Created       float64         `json:"created"`
+			ContextLength float64         `json:"context_length"`
+			Pricing       json.RawMessage `json:"pricing"`
 			TopProvider   struct {
 				MaxCompletionTokens float64 `json:"max_completion_tokens"`
 			} `json:"top_provider"`
@@ -269,11 +270,15 @@ func (s *Server) fetchVendorCatalog(ctx context.Context, baseURL string) ([]vend
 		for _, o := range e.Architecture.OutputModalities {
 			outputs = append(outputs, strings.ToLower(strings.TrimSpace(o)))
 		}
-		models = append(models, vendorModel{
+		model := vendorModel{
 			ID: e.ID, Name: e.Name, Created: wholeNumber(e.Created),
 			ContextLength: int(wholeNumber(e.ContextLength)), MaxOutput: int(wholeNumber(e.TopProvider.MaxCompletionTokens)),
 			Outputs: outputs,
-		})
+		}
+		if float64(model.ContextLength) == e.ContextLength && float64(model.MaxOutput) == e.TopProvider.MaxCompletionTokens {
+			model.chatPricing = parseVendorChatPricing(e.Pricing)
+		}
+		models = append(models, model)
 	}
 	if len(models) == 0 {
 		return nil, "empty"

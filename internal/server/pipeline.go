@@ -59,6 +59,7 @@ func (s *Server) serveProtocol(p *protocol, w http.ResponseWriter, r *http.Reque
 	// happens at that moment, but a stream whose cost is looked up afterwards
 	// stops the clock first, so the lookup is not counted as the request's time.
 	latency := time.Duration(-1)
+	var costScenario chatCostScenario
 	stopClock := func() {
 		if latency < 0 {
 			latency = time.Since(start)
@@ -84,10 +85,18 @@ func (s *Server) serveProtocol(p *protocol, w http.ResponseWriter, r *http.Reque
 			s.metrics.spoolWriteFailures.Add(1)
 			s.log.Error("usage spool write failed", "error", err)
 		}
-		s.log.Info(p.logLine, "keyId", ev.KeyID, "model", ev.PublicModelName,
+		fields := []any{"keyId", ev.KeyID, "model", ev.PublicModelName,
 			"status", ev.Status, "errorType", ev.ErrorType,
 			"inputTokens", ev.InputTokens, "outputTokens", ev.OutputTokens,
-			"latencyMs", ev.LatencyMs, "ttftMs", ev.TtftMs)
+			"latencyMs", ev.LatencyMs, "ttftMs", ev.TtftMs}
+		if costScenario.usd != "" && *ev.Attempts == 1 {
+			fields = append(fields, "catalogCostScenarioUsd", costScenario.usd,
+				"scenarioInputContextTokens", costScenario.inputContextTokens, "scenarioOutputCap", costScenario.outputCap)
+			if ev.CostUsd != "" {
+				fields = append(fields, "reportedCostUsd", ev.CostUsd.String())
+			}
+		}
+		s.log.Info(p.logLine, fields...)
 	}
 	refuse := func(e apiError, status string) {
 		p.writeError(w, e, ev.EventUUID)
@@ -499,6 +508,9 @@ func (s *Server) serveProtocol(p *protocol, w http.ResponseWriter, r *http.Reque
 	// Already on the event, stamped before the fences above.
 	streaming := ev.Streamed
 	p.shape(params, req, model, streaming)
+	if p == protoChat && !streaming && int64(len(rawBody)) <= lim.request && len(chatForwardedHeaders(r.Header)) == 0 {
+		costScenario = s.observeChatCost(model, params, asked)
+	}
 
 	// The self-hosted input cap and turn bound, after every per-key charge so
 	// a caller looping oversized requests is still held by its own limits,
